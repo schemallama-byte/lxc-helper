@@ -1,0 +1,5 @@
+lxc-helper-server
+.vscode/
+.idea/
+*.log
+.DS_Store

@@ -1,0 +1,454 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"time"
+)
+
+type ContainerActionReq struct {
+	Name string `json:"name"`
+}
+
+type CloneReq struct {
+	Source    string `json:"source"`
+	Name      string `json:"name"`
+	Ephemeral bool   `json:"ephemeral"`
+	Mount     string `json:"mount"`
+	User      string `json:"user"`
+}
+
+type CreateReq struct {
+	Image     string `json:"image"`
+	Name      string `json:"name"`
+	Ephemeral bool   `json:"ephemeral"`
+	Mount     string `json:"mount"`
+	User      string `json:"user"`
+}
+
+type BrowseResponse struct {
+	CurrentPath string   `json:"currentPath"`
+	ParentPath  string   `json:"parentPath"`
+	Directories []string `json:"directories"`
+}
+
+func main() {
+	// Serve static files from static directory
+	fs := http.FileServer(http.Dir("./static"))
+	http.Handle("/static/", http.StripPrefix("/static/", fs))
+
+	// Serve index.html at root
+	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		http.ServeFile(w, r, "./static/index.html")
+	})
+
+	// API endpoints
+	http.HandleFunc("/api/containers", handleListContainers)
+	http.HandleFunc("/api/containers/start", handleStartContainer)
+	http.HandleFunc("/api/containers/stop", handleStopContainer)
+	http.HandleFunc("/api/containers/delete", handleDeleteContainer)
+	http.HandleFunc("/api/containers/clone", handleCloneContainer)
+	http.HandleFunc("/api/containers/create", handleCreateContainer)
+	http.HandleFunc("/api/host-projects", handleListProjects)
+	http.HandleFunc("/api/browse", handleBrowseDirectories)
+
+	port := "8090"
+	log.Printf("LXC Helper UI running on http://localhost:%s\n", port)
+	if err := http.ListenAndServe(":"+port, nil); err != nil {
+		log.Fatalf("Server failed to start: %v", err)
+	}
+}
+
+// Executes an lxc command and returns the combined output
+func runLXC(args ...string) ([]byte, error) {
+	cmd := exec.Command("lxc", args...)
+	return cmd.CombinedOutput()
+}
+
+func handleListContainers(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	output, err := runLXC("list", "--format", "json")
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to list containers: %v\nOutput: %s", err, string(output)), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(output)
+}
+
+func handleStartContainer(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req ContainerActionReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	output, err := runLXC("start", req.Name)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to start container: %v\nOutput: %s", err, string(output)), http.StatusInternalServerError)
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(map[string]string{"status": "success", "message": "Container started"})
+}
+
+func handleStopContainer(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req ContainerActionReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	output, err := runLXC("stop", req.Name, "--force")
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to stop container: %v\nOutput: %s", err, string(output)), http.StatusInternalServerError)
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(map[string]string{"status": "success", "message": "Container stopped"})
+}
+
+func handleDeleteContainer(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req ContainerActionReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	output, err := runLXC("delete", req.Name, "--force")
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to delete container: %v\nOutput: %s", err, string(output)), http.StatusInternalServerError)
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(map[string]string{"status": "success", "message": "Container deleted"})
+}
+
+func provisionUser(containerName string, username string, isAlpine bool) error {
+	if username == "" || username == "root" {
+		return nil
+	}
+
+	log.Printf("Provisioning passwordless sudo user '%s' in container '%s'...", username, containerName)
+
+	if isAlpine {
+		// 1. Install sudo
+		output, err := runLXC("exec", containerName, "--", "apk", "add", "--no-cache", "sudo")
+		if err != nil {
+			return fmt.Errorf("failed to install sudo in Alpine: %v, output: %s", err, string(output))
+		}
+		// 2. Create user
+		output, err = runLXC("exec", containerName, "--", "adduser", "-D", "-s", "/bin/sh", username)
+		if err != nil {
+			log.Printf("Notice: adduser command warning: %v, output: %s", err, string(output))
+		}
+		// 3. Add to wheel group
+		runLXC("exec", containerName, "--", "addgroup", username, "wheel")
+	} else {
+		// Ubuntu/Debian
+		// 1. Ensure sudo is installed
+		runLXC("exec", containerName, "--", "apt-get", "update")
+		runLXC("exec", containerName, "--", "apt-get", "install", "-y", "sudo")
+		// 2. Create user: useradd -m -s /bin/bash <username>
+		output, err := runLXC("exec", containerName, "--", "useradd", "-m", "-s", "/bin/bash", username)
+		if err != nil {
+			log.Printf("Notice: useradd command warning: %v, output: %s", err, string(output))
+		}
+		// 3. Add to sudo group
+		runLXC("exec", containerName, "--", "usermod", "-aG", "sudo", username)
+	}
+
+	// 4. Configure passwordless sudo rule
+	sudoersFile := "/etc/sudoers.d/90-passwordless-" + username
+	sudoRule := fmt.Sprintf("%s ALL=(ALL) NOPASSWD:ALL", username)
+	
+	// Write rule inside container
+	output, err := runLXC("exec", containerName, "--", "bash", "-c", fmt.Sprintf("echo '%s' > %s && chmod 0440 %s", sudoRule, sudoersFile, sudoersFile))
+	if err != nil {
+		output, err = runLXC("exec", containerName, "--", "sh", "-c", fmt.Sprintf("echo '%s' > %s && chmod 0440 %s", sudoRule, sudoersFile, sudoersFile))
+		if err != nil {
+			return fmt.Errorf("failed to write sudoers rule: %v, output: %s", err, string(output))
+		}
+	}
+
+	return nil
+}
+
+func setupMount(name string, mountDir string, user string) error {
+	if mountDir == "" {
+		return nil
+	}
+
+	// Default container path based on user
+	containerPath := "/home/" + user + "/workspace"
+	if user == "root" {
+		containerPath = "/root/workspace"
+	}
+
+	// Create workspace dir inside container
+	output, err := runLXC("exec", name, "--", "mkdir", "-p", containerPath)
+	if err != nil {
+		return fmt.Errorf("failed to create directory in container: %v, output: %s", err, string(output))
+	}
+
+	// If not root, chown the folder
+	if user != "root" {
+		output, err = runLXC("exec", name, "--", "chown", "-R", user+":"+user, containerPath)
+		if err != nil {
+			return fmt.Errorf("failed to chown directory in container: %v, output: %s", err, string(output))
+		}
+	}
+
+	// Add the device
+	output, err = runLXC("config", "device", "add", name, "workspace", "disk", "source="+mountDir, "path="+containerPath)
+	if err != nil {
+		return fmt.Errorf("failed to add mount device: %v, output: %s", err, string(output))
+	}
+
+	return nil
+}
+
+func handleCloneContainer(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req CloneReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Source == "" || req.Name == "" {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	user := req.User
+	if user == "" {
+		user = "coder" // default
+	}
+
+	args := []string{"copy", req.Source, req.Name}
+	if req.Ephemeral {
+		args = append(args, "--ephemeral")
+	}
+
+	output, err := runLXC(args...)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to clone container: %v\nOutput: %s", err, string(output)), http.StatusInternalServerError)
+		return
+	}
+
+	// Set custom user metadata so the UI remembers the connection username
+	runLXC("config", "set", req.Name, "user.username", user)
+
+	// Start the container
+	output, err = runLXC("start", req.Name)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to start container after clone: %v\nOutput: %s", err, string(output)), http.StatusInternalServerError)
+		return
+	}
+
+	// Wait a moment for container init
+	time.Sleep(1 * time.Second)
+
+	// Optionally provision the user if specified
+	if user != "root" {
+		isAlpine := req.Source == "jumpbox" || len(req.Source) >= 6 && req.Source[:6] == "alpine"
+		if err := provisionUser(req.Name, user, isAlpine); err != nil {
+			log.Printf("Warning: failed to provision user %s: %v", user, err)
+		}
+	}
+
+	// Configure mount if specified
+	if req.Mount != "" {
+		if err := setupMount(req.Name, req.Mount, user); err != nil {
+			http.Error(w, fmt.Sprintf("Failed to setup mount: %v", err), http.StatusInternalServerError)
+			return
+		}
+	}
+
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(map[string]string{"status": "success", "message": fmt.Sprintf("Container %s cloned and started", req.Name)})
+}
+
+func handleCreateContainer(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req CreateReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Image == "" || req.Name == "" {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	user := req.User
+	if user == "" {
+		user = "coder" // default
+	}
+
+	imageRef := ""
+	switch req.Image {
+	case "ubuntu":
+		imageRef = "ubuntu:24.04"
+	case "alpine":
+		imageRef = "images:alpine/edge"
+	default:
+		http.Error(w, "Unsupported image type. Use 'ubuntu' or 'alpine'.", http.StatusBadRequest)
+		return
+	}
+
+	args := []string{"init", imageRef, req.Name}
+	if req.Ephemeral {
+		args = append(args, "--ephemeral")
+	}
+
+	output, err := runLXC(args...)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to initialize container: %v\nOutput: %s", err, string(output)), http.StatusInternalServerError)
+		return
+	}
+
+	// Set custom user metadata so the UI remembers the connection username
+	runLXC("config", "set", req.Name, "user.username", user)
+
+	// Start the container
+	output, err = runLXC("start", req.Name)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to start container: %v\nOutput: %s", err, string(output)), http.StatusInternalServerError)
+		return
+	}
+
+	// Wait a moment for container init
+	time.Sleep(1 * time.Second)
+
+	// Provision passwordless sudo user
+	isAlpine := req.Image == "alpine"
+	if user != "root" {
+		if err := provisionUser(req.Name, user, isAlpine); err != nil {
+			http.Error(w, fmt.Sprintf("Failed to provision user %s: %v", user, err), http.StatusInternalServerError)
+			return
+		}
+	}
+
+	// Configure mount if specified
+	if req.Mount != "" {
+		if err := setupMount(req.Name, req.Mount, user); err != nil {
+			http.Error(w, fmt.Sprintf("Failed to setup mount: %v", err), http.StatusInternalServerError)
+			return
+		}
+	}
+
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(map[string]string{"status": "success", "message": fmt.Sprintf("Container %s created from %s and started", req.Name, imageRef)})
+}
+
+func handleListProjects(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		homeDir = "/home/user"
+	}
+	projectsDir := filepath.Join(homeDir, "Projects")
+	entries, err := os.ReadDir(projectsDir)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to read projects: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	dirs := []string{}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			dirs = append(dirs, entry.Name())
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(dirs)
+}
+
+func handleBrowseDirectories(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	pathQuery := r.URL.Query().Get("path")
+	if pathQuery == "" {
+		var err error
+		pathQuery, err = os.UserHomeDir()
+		if err != nil {
+			pathQuery = "/"
+		}
+	}
+
+	absPath, err := filepath.Abs(pathQuery)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Invalid path: %v", err), http.StatusBadRequest)
+		return
+	}
+
+	entries, err := os.ReadDir(absPath)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to read directory: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	parentPath := filepath.Dir(absPath)
+	if parentPath == absPath {
+		parentPath = ""
+	}
+
+	dirs := []string{}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			name := entry.Name()
+			if len(name) > 0 && name[0] == '.' {
+				continue
+			}
+			dirs = append(dirs, name)
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(BrowseResponse{
+		CurrentPath: absPath,
+		ParentPath:  parentPath,
+		Directories: dirs,
+	})
+}

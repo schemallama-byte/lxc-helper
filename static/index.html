@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LXC Ephemeral Helper</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700;800&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div id="toast-container"></div>
+
+  <!-- Header -->
+  <header>
+    <div class="header-container">
+      <div class="logo-area">
+        <div class="logo-icon">
+          <svg viewBox="0 0 24 24" width="24" height="24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
+        </div>
+        <div>
+          <h1>LXC Ephemeral Helper</h1>
+          <p class="subtitle">Easily spin up, clone, and destroy isolated AI environments</p>
+        </div>
+      </div>
+      <div class="actions-area">
+        <button id="btn-show-docs" class="btn btn-secondary">
+          <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" class="icon-left"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg>
+          CLI Guides & Setup
+        </button>
+        <button id="btn-refresh" class="btn btn-primary">
+          <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" class="icon-left"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+          Refresh List
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="dashboard-layout">
+    <!-- Left panel: Containers grid & Action bar -->
+    <section class="main-content">
+      <div class="section-header">
+        <h2>Active Containers</h2>
+        <span id="container-count" class="badge-count">0</span>
+      </div>
+
+      <div id="containers-grid" class="containers-grid">
+        <!-- Skeleton loader -->
+        <div class="card skeleton"></div>
+        <div class="card skeleton"></div>
+        <div class="card skeleton"></div>
+      </div>
+    </section>
+
+    <!-- Right panel: Quick action (Clone) & Quick instructions -->
+    <section class="sidebar-content">
+      <!-- Quick Control Card -->
+      <div class="card control-card">
+        <h3>Launch Sandbox Environment</h3>
+        <p class="card-desc">Duplicate an existing box or create a clean baseline container instantly. Ephemeral containers are auto-destroyed on stop.</p>
+        
+        <div class="form-tabs">
+          <button type="button" id="tab-clone" class="form-tab active" data-mode="clone">Clone Existing</button>
+          <button type="button" id="tab-create" class="form-tab" data-mode="create">Create Baseline</button>
+        </div>
+
+        <form id="launch-form">
+          <!-- Clone source selection -->
+          <div class="form-group" id="group-clone-source">
+            <label for="launch-source">Source Container</label>
+            <select id="launch-source">
+              <option value="devbox" selected>devbox (Recommended)</option>
+              <option value="jumpbox">jumpbox</option>
+            </select>
+          </div>
+
+          <!-- Create baseline source selection -->
+          <div class="form-group hidden" id="group-baseline-image">
+            <label for="baseline-image">Baseline OS Image</label>
+            <select id="baseline-image">
+              <option value="ubuntu" selected>Ubuntu 24.04 LTS (Noble)</option>
+              <option value="alpine">Alpine Linux (Edge)</option>
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="launch-name">Container Name (Optional)</label>
+            <input type="text" id="launch-name" placeholder="Leave empty to auto-generate">
+            <span class="input-helper">Must use lowercase letters, numbers, and dashes.</span>
+          </div>
+
+          <div class="form-group">
+            <label for="launch-user">Container User (Optional)</label>
+            <input type="text" id="launch-user" placeholder="Leave empty for 'coder'">
+            <span class="input-helper">Creates user with passwordless sudo access.</span>
+          </div>
+
+          <div class="form-group toggle-group">
+            <div class="toggle-label-area">
+              <span class="toggle-title">Ephemeral Mode</span>
+              <span class="toggle-desc">Automatically destroy container upon stopping</span>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="launch-ephemeral" checked>
+              <span class="slider round"></span>
+            </label>
+          </div>
+
+          <!-- Suggested Directories to Mount -->
+          <div class="form-group">
+            <label for="mount-directory">Mount Workspace (Optional)</label>
+            <div class="input-with-button">
+              <input type="text" id="mount-directory" placeholder="e.g. /home/user/Projects/my-app">
+              <button type="button" id="btn-browse-dir" class="btn btn-secondary btn-sm">Browse...</button>
+            </div>
+            <span class="input-helper">Mounts directory to workspace inside container</span>
+          </div>
+
+          <button type="submit" id="btn-launch-submit" class="btn btn-success btn-full">
+            <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" class="icon-left"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+            Launch Environment
+          </button>
+        </form>
+      </div>
+
+      <!-- Quick shell command view -->
+      <div id="connection-box" class="card connection-card hidden">
+        <div class="card-header-with-action">
+          <h3>Connection Details</h3>
+          <button id="btn-close-connection" class="btn-icon">
+            <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
+        <p class="card-desc">Your container is running! Run this real lxc command in your terminal to connect immediately:</p>
+        <div class="code-block-container">
+          <pre><code id="connection-command">devbox-temp my-custom-name</code></pre>
+          <button id="btn-copy-command" class="btn btn-secondary btn-sm">Copy</button>
+        </div>
+        <div class="alert alert-info">
+          <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" class="alert-icon"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+          <span>Exiting the shell session will automatically stop and delete the container.</span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Sliding Documentation Drawer -->
+  <div id="docs-drawer" class="drawer">
+    <div class="drawer-overlay"></div>
+    <div class="drawer-content">
+      <div class="drawer-header">
+        <h2>LXC devbox Reference & Guides</h2>
+        <button id="btn-close-docs" class="btn-icon">
+          <svg viewBox="0 0 24 24" width="24" height="24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="drawer-body">
+        <h3>1. Interactive Shell Helpers</h3>
+        <p>We've added convenient wrappers in your <code>~/.bashrc</code> to let you quickly hop in and out of containers.</p>
+        
+        <div class="doc-command-card">
+          <h4><code>devbox-temp</code> (Ephemeral Clone)</h4>
+          <p>Duplicate your main <code>devbox</code>, log in to the copy, and destroy it automatically on logout.</p>
+          <pre><code># Start with an auto-generated name
+devbox-temp
+
+# Start with a custom name
+devbox-temp my-untrusted-agent
+
+# Start and mount a host project directory
+devbox-temp my-untrusted-agent -f ~/Projects/ActualBudget</code></pre>
+        </div>
+
+        <div class="doc-command-card">
+          <h4><code>devbox</code> (Persistent Main Container)</h4>
+          <p>Connects to your main, persistent development container. Keep your tools and settings here.</p>
+          <pre><code># Open a shell
+devbox
+
+# Open a shell and mount a specific project directory
+devbox -f ~/Projects/SigMF</code></pre>
+        </div>
+
+        <div class="doc-command-card">
+          <h4><code>jumpbox</code> (Root Container)</h4>
+          <p>Access your primary Alpine root container.</p>
+          <pre><code>jumpbox</code></pre>
+        </div>
+
+        <h3>2. Manual LXC Commands</h3>
+        <p>If you prefer using the raw <code>lxc</code> CLI, here are the commands corresponding to these actions:</p>
+        <table class="doc-table">
+          <thead>
+            <tr>
+              <th>Action</th>
+              <th>Command</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>List Containers</td>
+              <td><code>lxc list</code></td>
+            </tr>
+            <tr>
+              <td>Create Ephemeral Clone</td>
+              <td><code>lxc copy devbox new-box --ephemeral</code></td>
+            </tr>
+            <tr>
+              <td>Start a Container</td>
+              <td><code>lxc start new-box</code></td>
+            </tr>
+            <tr>
+              <td>Enter Shell</td>
+              <td><code>lxc exec new-box -- su - coder</code></td>
+            </tr>
+            <tr>
+              <td>Stop & Destroy</td>
+              <td><code>lxc stop new-box --force</code></td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h3>3. Egress & Networking Fixes</h3>
+        <p>If your container loses internet because of Tailscale, VPNs, or Docker running on the host:</p>
+        <pre><code># Force host IP Forwarding rules for LXD
+sudo iptables -I FORWARD 1 -i lxdbr0 -j ACCEPT
+sudo iptables -I FORWARD 1 -o lxdbr0 -j ACCEPT</code></pre>
+        <p>If downloads or <code>apt update</code> hang inside the container due to VPN MTU size conflicts, run this on the host:</p>
+        <pre><code># Set LXD bridge MTU to match VPN (e.g. 1280)
+lxc network set lxdbr0 bridge.mtu 1280
+lxc restart devbox</code></pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- File Picker Modal -->
+  <div id="picker-modal" class="modal hidden">
+    <div class="modal-overlay"></div>
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3>Select Mount Directory</h3>
+        <button type="button" id="btn-close-picker" class="btn-icon">
+          <svg viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="picker-breadcrumbs">
+          <span id="picker-current-path">/home/user</span>
+        </div>
+        <div class="picker-list-container">
+          <ul id="picker-list">
+            <!-- Populated dynamically via JS -->
+          </ul>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="btn-picker-cancel" class="btn btn-secondary">Cancel</button>
+        <button type="button" id="btn-picker-select" class="btn btn-success">Select Current</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
