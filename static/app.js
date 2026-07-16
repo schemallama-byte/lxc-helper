@@ -40,6 +40,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
   let currentMode = 'clone'; // 'clone' or 'create'
   let activePath = '';
+  let refreshInterval;
+  let isFetching = false;
+  let isSilentFetching = false;
+  let lastContainersHash = '';
 
   // Tab switching logic
   tabClone.addEventListener('click', () => {
@@ -160,6 +164,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Load container list
   async function fetchContainers() {
+    if (isFetching) return;
+    isFetching = true;
     grid.innerHTML = '<div class="card skeleton"></div><div class="card skeleton"></div><div class="card skeleton"></div>';
     try {
       const response = await fetch('/api/containers');
@@ -167,10 +173,44 @@ document.addEventListener('DOMContentLoaded', () => {
         throw new Error(await response.text());
       }
       const data = await response.json();
+      lastContainersHash = JSON.stringify(data);
       renderContainers(data);
     } catch (err) {
       grid.innerHTML = `<div class="card" style="grid-column: 1/-1; text-align: center; border-color: var(--danger);"><p style="color: var(--danger);">Failed to load containers: ${err.message}</p></div>`;
       showToast('Error loading containers', 'error');
+    } finally {
+      isFetching = false;
+    }
+  }
+
+  function getNextCloneName(containers, sourceName) {
+    const prefix = sourceName + '-';
+    let maxNum = 0;
+    containers.forEach(c => {
+      if (c.name.startsWith(prefix)) {
+        const suffix = c.name.slice(prefix.length);
+        const num = parseInt(suffix, 10);
+        if (!isNaN(num) && num > maxNum) maxNum = num;
+      }
+    });
+    return prefix + (maxNum + 1);
+  }
+
+  async function silentRefresh() {
+    if (isSilentFetching || isFetching) return;
+    isSilentFetching = true;
+    try {
+      const response = await fetch('/api/containers');
+      if (!response.ok) return;
+      const data = await response.json();
+      const hash = JSON.stringify(data);
+      if (hash === lastContainersHash) return;
+      lastContainersHash = hash;
+      renderContainers(data);
+    } catch (err) {
+      // silently ignore errors during background refresh
+    } finally {
+      isSilentFetching = false;
     }
   }
 
@@ -287,6 +327,9 @@ document.addEventListener('DOMContentLoaded', () => {
             <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" class="icon-left"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
             Connect
           </button>
+          <button class="btn btn-secondary btn-sm btn-clone" data-name="${container.name}">
+            Clone
+          </button>
         </div>
       `;
 
@@ -319,6 +362,27 @@ document.addEventListener('DOMContentLoaded', () => {
           btn.getAttribute('data-status'),
           btn.getAttribute('data-shell')
         );
+      });
+
+      card.querySelector('.btn-clone').addEventListener('click', async () => {
+        const sourceName = container.name;
+        const nextName = getNextCloneName(containers, sourceName);
+        const user = container.config['user.username'] || 'coder';
+        showToast(`Cloning ${sourceName} as ${nextName}...`, 'info');
+        try {
+          const response = await fetch('/api/containers/clone', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ source: sourceName, name: nextName, ephemeral: false, mount: '', user })
+          });
+          if (!response.ok) {
+            throw new Error(await response.text());
+          }
+          showToast(`Cloned ${sourceName} as ${nextName} successfully!`, 'success');
+          fetchContainers();
+        } catch (err) {
+          showToast(`Clone failed: ${err.message}`, 'error');
+        }
       });
 
       grid.appendChild(card);
@@ -482,6 +546,23 @@ document.addEventListener('DOMContentLoaded', () => {
     }, 4000);
   }
 
+  // Auto-refresh helpers
+  function startAutoRefresh() {
+    if (refreshInterval) clearInterval(refreshInterval);
+    refreshInterval = setInterval(() => {
+      if (!document.hidden) {
+        silentRefresh();
+      }
+    }, 10000);
+  }
+
+  function stopAutoRefresh() {
+    if (refreshInterval) {
+      clearInterval(refreshInterval);
+      refreshInterval = null;
+    }
+  }
+
   // Drawer handlers
   function openDocs() {
     docsDrawer.classList.add('open');
@@ -502,4 +583,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Initial loads
   fetchContainers();
+  startAutoRefresh();
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      stopAutoRefresh();
+    } else {
+      startAutoRefresh();
+    }
+  });
 });

@@ -12,6 +12,8 @@ A lightweight, high-performance Go-based web control panel to manage, clone, and
 - **Server-Side Directory Picker**: An interactive browser-safe file picker modal to browse and select host directories for mounting.
 - **Custom Non-Root User Provisioning**: Provision custom usernames (defaults to `coder`) automatically equipped with passwordless `sudo` privileges.
 - **Dynamic Shell Connections**: Reads metadata (`user.username`) off the container configuration to output the correct terminal connection command (`su - <user>` vs `sh` vs `bash`).
+- **One-Click Clone on Tiles**: Each container card has a Clone button that duplicates the container with an auto-incrementing name (`devbox-1`, `devbox-2`, etc.).
+- **Live Auto-Refresh**: The container list refreshes every 10 seconds in the background — only re-renders when something actually changes (no flickering). Pauses when the tab is hidden.
 - **Interactive Reference Guides**: A sliding sidebar with quick copy-paste commands for networking fixes, MTU configurations, and standard LXC CLI operations.
 
 ---
@@ -37,7 +39,7 @@ cd ~/Projects/lxc-helper
 ```
 
 The script will automatically compile the Go binary and start the HTTP server. Open your web browser and navigate to:
-👉 **[http://localhost:8090](http://localhost:8090)**
+👉 **[http://localhost:58090](http://localhost:58090)**
 
 ---
 
