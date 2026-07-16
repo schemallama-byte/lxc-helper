@@ -3,3 +3,4 @@ lxc-helper-server
 .idea/
 *.log
 .DS_Store
+lxc-helper
