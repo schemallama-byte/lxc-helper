@@ -1,15 +1,24 @@
 package main
 
 import (
+	"embed"
 	"encoding/json"
+	"flag"
 	"fmt"
+	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 )
+
+//go:embed static/*
+var staticEmbed embed.FS
 
 type ContainerActionReq struct {
 	Name string `json:"name"`
@@ -37,21 +46,80 @@ type BrowseResponse struct {
 	Directories []string `json:"directories"`
 }
 
-func main() {
-	// Serve static files from static directory
-	fs := http.FileServer(http.Dir("./static"))
-	http.Handle("/static/", http.StripPrefix("/static/", fs))
+func isPortOpen(port string) bool {
+	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+port, 200*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
+}
 
-	// Serve index.html at root
-	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
-			return
+func launchBrowser(url string) error {
+	browsers := []struct {
+		name string
+		args []string
+	}{
+		{"google-chrome", []string{"--app=" + url}},
+		{"chromium-browser", []string{"--app=" + url}},
+		{"chromium", []string{"--app=" + url}},
+		{"brave-browser", []string{"--app=" + url}},
+		{"brave", []string{"--app=" + url}},
+		{"microsoft-edge", []string{"--app=" + url}},
+		{"firefox", []string{"--new-window", url}},
+	}
+
+	var cmd *exec.Cmd
+	var chosenBrowser string
+	for _, b := range browsers {
+		path, err := exec.LookPath(b.name)
+		if err == nil {
+			cmd = exec.Command(path, b.args...)
+			chosenBrowser = b.name
+			break
 		}
-		http.ServeFile(w, r, "./static/index.html")
-	})
+	}
 
-	// API endpoints
+	if cmd == nil {
+		path, err := exec.LookPath("xdg-open")
+		if err == nil {
+			cmd = exec.Command(path, url)
+			chosenBrowser = "xdg-open"
+		} else {
+			return fmt.Errorf("no browser launcher found")
+		}
+	}
+
+	log.Printf("Launching standalone UI using %s...", chosenBrowser)
+	startTime := time.Now()
+	err := cmd.Run()
+	
+	// If the browser window blocks (e.g. Chrome app mode), keep running.
+	// If it returns immediately (e.g. delegated to existing instance, or xdg-open),
+	// we fall through to the signal block to keep the server alive.
+	if err == nil && time.Since(startTime) > 2*time.Second {
+		log.Println("Browser window closed. Exiting.")
+		return nil
+	}
+
+	if err != nil {
+		log.Printf("Browser launch returned or failed: %v", err)
+	}
+
+	// Keep server alive if the browser call was delegated or exited immediately
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	log.Println("LXC Helper dashboard is running in the background. Press Ctrl+C to exit.")
+	<-sigChan
+	return nil
+}
+
+func main() {
+	serverOnly := flag.Bool("server-only", false, "Run in background as HTTP server only, do not launch UI window")
+	port := flag.String("port", "58090", "Port to run the dashboard server on")
+	flag.Parse()
+
+	// Serve API endpoints
 	http.HandleFunc("/api/containers", handleListContainers)
 	http.HandleFunc("/api/containers/start", handleStartContainer)
 	http.HandleFunc("/api/containers/stop", handleStopContainer)
@@ -61,10 +129,63 @@ func main() {
 	http.HandleFunc("/api/host-projects", handleListProjects)
 	http.HandleFunc("/api/browse", handleBrowseDirectories)
 
-	port := "58090"
-	log.Printf("LXC Helper UI running on http://localhost:%s\n", port)
-	if err := http.ListenAndServe(":"+port, nil); err != nil {
-		log.Fatalf("Server failed to start: %v", err)
+	// Set up embedded file server for static files
+	subFS, err := fs.Sub(staticEmbed, "static")
+	if err != nil {
+		log.Fatalf("Failed to initialize embedded static directory: %v", err)
+	}
+	fsServer := http.FileServer(http.FS(subFS))
+	http.Handle("/static/", http.StripPrefix("/static/", fsServer))
+
+	// Serve index.html at root
+	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		indexBytes, err := staticEmbed.ReadFile("static/index.html")
+		if err != nil {
+			http.Error(w, "Index page not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write(indexBytes)
+	})
+
+	url := "http://localhost:" + *port
+
+	// If server-only flag is set, just start the server and run synchronously
+	if *serverOnly {
+		log.Printf("LXC Helper UI running in server-only mode on %s\n", url)
+		if err := http.ListenAndServe(":"+*port, nil); err != nil {
+			log.Fatalf("Server failed to start: %v", err)
+		}
+		return
+	}
+
+	// Check if server is already running
+	if isPortOpen(*port) {
+		log.Printf("LXC Helper server is already running on %s. Launching browser...", url)
+		if err := launchBrowser(url); err != nil {
+			log.Fatalf("Failed to launch browser: %v", err)
+		}
+		return
+	}
+
+	// Start server in background
+	go func() {
+		log.Printf("LXC Helper UI running on %s\n", url)
+		if err := http.ListenAndServe(":"+*port, nil); err != nil {
+			log.Fatalf("Server failed to start: %v", err)
+		}
+	}()
+
+	// Give server a moment to boot
+	time.Sleep(150 * time.Millisecond)
+
+	// Launch local browser window
+	if err := launchBrowser(url); err != nil {
+		log.Fatalf("Failed to launch UI: %v", err)
 	}
 }
 

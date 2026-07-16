@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=LXC Ephemeral Helper
+Comment=Manage, clone, and launch isolated LXC containers and ephemeral sandboxes
+Exec=/home/mike-honcho/.local/bin/lxc-helper
+Icon=/home/mike-honcho/.local/share/icons/lxc-helper.svg
+Terminal=false
+Categories=Development;System;
+Keywords=lxc;container;sandbox;helper;development;
+StartupNotify=true
