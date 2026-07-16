@@ -17,11 +17,29 @@ document.addEventListener('DOMContentLoaded', () => {
   const launchForm = document.getElementById('launch-form');
   const launchSource = document.getElementById('launch-source');
   const baselineImage = document.getElementById('baseline-image');
+  const customBaselineImage = document.getElementById('custom-baseline-image');
   const launchNameInput = document.getElementById('launch-name');
   const launchEphemeral = document.getElementById('launch-ephemeral');
-  const launchUserInput = document.getElementById('launch-user');
   const mountDirInput = document.getElementById('mount-directory');
   const btnLaunchSubmit = document.getElementById('btn-launch-submit');
+  const btnPurgeEphemeral = document.getElementById('btn-purge-ephemeral');
+  
+  const tabShowContainers = document.getElementById('tab-show-containers');
+  const tabShowImages = document.getElementById('tab-show-images');
+  const containersPanel = document.getElementById('containers-panel');
+  const imagesPanel = document.getElementById('images-panel');
+  const imagesGrid = document.getElementById('images-grid');
+  const imageRemoteSelect = document.getElementById('image-remote-select');
+  const imageSearchQuery = document.getElementById('image-search-query');
+  const btnSearchImages = document.getElementById('btn-search-images');
+  
+  const terminalDrawer = document.getElementById('terminal-drawer');
+  const terminalTitle = document.getElementById('terminal-title');
+  const terminalScreen = document.getElementById('terminal-screen');
+  const terminalPrompt = document.getElementById('terminal-prompt');
+  const terminalInput = document.getElementById('terminal-input');
+  const btnCloseTerminal = document.getElementById('btn-close-terminal');
+  const terminalOverlay = terminalDrawer.querySelector('.drawer-overlay');
   
   const connectionBox = document.getElementById('connection-box');
   const connectionCommand = document.getElementById('connection-command');
@@ -44,6 +62,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let isFetching = false;
   let isSilentFetching = false;
   let lastContainersHash = '';
+  let currentContainers = [];
 
   // Tab switching logic
   tabClone.addEventListener('click', () => {
@@ -62,6 +81,59 @@ document.addEventListener('DOMContentLoaded', () => {
     groupCloneSource.classList.add('hidden');
     groupBaselineImage.classList.remove('hidden');
     btnLaunchSubmit.textContent = 'Create & Launch';
+  });
+
+  // Handle baseline image dropdown selection change
+  baselineImage.addEventListener('change', () => {
+    if (baselineImage.value === 'custom') {
+      customBaselineImage.classList.remove('hidden');
+      customBaselineImage.focus();
+    } else {
+      customBaselineImage.classList.add('hidden');
+      customBaselineImage.value = '';
+    }
+  });
+
+  // Main Panel Tab Switching Logic
+  tabShowContainers.addEventListener('click', () => {
+    tabShowContainers.classList.add('active');
+    tabShowImages.classList.remove('active');
+    containersPanel.classList.remove('hidden');
+    imagesPanel.classList.add('hidden');
+  });
+
+  tabShowImages.addEventListener('click', () => {
+    tabShowImages.classList.add('active');
+    tabShowContainers.classList.remove('active');
+    imagesPanel.classList.remove('hidden');
+    containersPanel.classList.add('hidden');
+    // Auto-load local images if nothing is loaded yet
+    if (imagesGrid.querySelector('p')?.textContent.includes('Select a registry')) {
+      fetchImages();
+    }
+  });
+
+  btnSearchImages.addEventListener('click', fetchImages);
+  imageSearchQuery.addEventListener('keypress', (e) => {
+    if (e.key === 'Enter') {
+      fetchImages();
+    }
+  });
+
+  // Purge Ephemeral Containers
+  btnPurgeEphemeral.addEventListener('click', async () => {
+    if (confirm("Are you absolutely sure you want to stop and destroy ALL ephemeral containers? This cannot be undone.")) {
+      showToast("Purging all ephemeral containers...", "info");
+      try {
+        const response = await fetch("/api/containers/purge", { method: "POST" });
+        if (!response.ok) throw new Error(await response.text());
+        const data = await response.json();
+        showToast(data.message || "Ephemeral containers purged successfully", "success");
+        fetchContainers();
+      } catch (err) {
+        showToast(`Failed to purge: ${err.message}`, "error");
+      }
+    }
   });
 
   // Directory picker logic
@@ -216,6 +288,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Render containers in grid
   function renderContainers(containers) {
+    currentContainers = containers;
     grid.innerHTML = '';
     countBadge.textContent = containers.length;
     
@@ -286,6 +359,28 @@ document.addEventListener('DOMContentLoaded', () => {
         memText = `${memMB} MB`;
       }
 
+      // Extract mount info
+      let mountText = 'None';
+      const devs = container.expanded_devices || container.devices || {};
+      const mountPaths = [];
+      for (const key in devs) {
+        const dev = devs[key];
+        if (dev && dev.type === 'disk' && dev.source && dev.path && dev.path !== '/') {
+          mountPaths.push(dev.source);
+        }
+      }
+      if (mountPaths.length > 0) {
+        mountText = mountPaths.join(', ');
+      }
+
+      // Extract bootstrap packages info
+      const bootstrapRaw = config['user.bootstrap'] || '';
+      let bootstrapHTML = '<span style="color: var(--text-dim);">None</span>';
+      if (bootstrapRaw) {
+        const pkgs = bootstrapRaw.split(',');
+        bootstrapHTML = pkgs.map(pkg => `<span style="background: rgba(59, 130, 246, 0.15); border: 1px solid rgba(59, 130, 246, 0.3); color: rgb(147, 197, 253); font-size: 0.65rem; font-weight: 600; padding: 0.05rem 0.3rem; border-radius: 4px;">${pkg}</span>`).join('');
+      }
+
       card.innerHTML = `
         <div class="card-header">
           <div class="card-title-area">
@@ -314,6 +409,20 @@ document.addEventListener('DOMContentLoaded', () => {
             <span class="info-label">OS Image</span>
             <span class="info-value" style="font-family: inherit; font-size: 0.775rem;">${container.config['image.description'] || 'Unknown'}</span>
           </div>
+          <div class="info-row">
+            <span class="info-label">Mount</span>
+            <span class="info-value" style="font-size: 0.75rem; max-width: 200px; overflow: hidden; text-overflow: ellipsis;" title="${mountText}">${mountText}</span>
+          </div>
+          <div class="info-row">
+            <span class="info-label">Packages</span>
+            <span class="info-value" style="display: flex; flex-wrap: wrap; gap: 0.25rem; max-width: 170px; justify-content: flex-end;">${bootstrapHTML}</span>
+          </div>
+          ${isEphemeral && container.host_rootfs_path ? `
+          <div class="info-row">
+            <span class="info-label">Host Storage</span>
+            <span class="info-value clickable-path" data-path="${container.host_rootfs_path}" style="font-family: 'Fira Code', monospace; font-size: 0.625rem; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; color: var(--accent-secondary);" title="Click to copy: ${container.host_rootfs_path}">${container.host_rootfs_path}</span>
+          </div>
+          ` : ''}
         </div>
         <div class="card-actions">
           ${isRunning 
@@ -342,6 +451,18 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       });
 
+      // Copy rootfs path listener
+      const pathEl = card.querySelector('.clickable-path');
+      if (pathEl) {
+        pathEl.addEventListener('click', (e) => {
+          const pathVal = e.currentTarget.getAttribute('data-path');
+          if (pathVal) {
+            navigator.clipboard.writeText(pathVal);
+            showToast(`Copied storage path!`, 'success');
+          }
+        });
+      }
+
       // Actions listeners
       if (isRunning) {
         card.querySelector('.btn-stop').addEventListener('click', () => handleAction('stop', container.name));
@@ -357,11 +478,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
       card.querySelector('.btn-connect').addEventListener('click', (e) => {
         const btn = e.currentTarget;
-        showConnectionCommand(
-          btn.getAttribute('data-name'),
-          btn.getAttribute('data-status'),
-          btn.getAttribute('data-shell')
-        );
+        const name = btn.getAttribute('data-name');
+        const shell = btn.getAttribute('data-shell');
+        
+        let user = 'root';
+        if (shell.startsWith('su - ')) {
+          user = shell.substring(5);
+        } else if (shell === 'sh' && name === 'jumpbox') {
+          user = 'root';
+        }
+
+        showConnectionCommand(name, btn.getAttribute('data-status'), shell);
+        openTerminal(name, user);
       });
 
       card.querySelector('.btn-clone').addEventListener('click', async () => {
@@ -414,19 +542,49 @@ document.addEventListener('DOMContentLoaded', () => {
     const rawName = launchNameInput.value.trim();
     let name = rawName.toLowerCase().replace(/[^a-z0-9-]/g, '-');
     
+    let image = '';
+    if (currentMode === 'create') {
+      image = baselineImage.value;
+      if (image === 'custom') {
+        image = customBaselineImage.value.trim();
+      }
+      if (!image) {
+        showToast('Please select or specify a baseline OS image', 'error');
+        return;
+      }
+    }
+
     // Auto-generate name if not provided
     if (!name) {
       const randSuffix = Math.floor(1000 + Math.random() * 9000);
       if (currentMode === 'clone') {
         name = `${launchSource.value}-${randSuffix}`;
       } else {
-        name = `${baselineImage.value}-${randSuffix}`;
+        const prefix = image.includes(':') ? image.split(':')[1] : image;
+        const cleanPrefix = prefix.toLowerCase().replace(/[^a-z0-9-]/g, '');
+        name = `${cleanPrefix}-${randSuffix}`;
       }
     }
 
     const ephemeral = launchEphemeral.checked;
     const mount = mountDirInput.value.trim();
-    const user = launchUserInput.value.trim() || 'coder';
+
+    let user = 'ubuntu';
+    if (currentMode === 'clone') {
+      const source = launchSource.value;
+      const sourceContainer = currentContainers.find(c => c.name === source);
+      if (sourceContainer && sourceContainer.config && sourceContainer.config['user.username']) {
+        user = sourceContainer.config['user.username'];
+      } else {
+        const isAlpine = source === 'jumpbox' || source.startsWith('alpine');
+        user = isAlpine ? 'alpine' : 'ubuntu';
+      }
+    } else {
+      user = image.includes('alpine') ? 'alpine' : 'ubuntu';
+    }
+
+    // Collect bootstrap packages
+    const bootstrapPackages = Array.from(document.querySelectorAll('input[name="bootstrap-pkg"]:checked')).map(cb => cb.value);
 
     const submitBtn = btnLaunchSubmit;
     const originalText = submitBtn.innerHTML;
@@ -441,15 +599,14 @@ document.addEventListener('DOMContentLoaded', () => {
         response = await fetch('/api/containers/clone', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ source, name, ephemeral, mount, user })
+          body: JSON.stringify({ source, name, ephemeral, mount, user, bootstrapPackages })
         });
       } else {
-        const image = baselineImage.value;
         showToast(`Creating new baseline '${image}' container '${name}'...`, 'info');
         response = await fetch('/api/containers/create', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ image, name, ephemeral, mount, user })
+          body: JSON.stringify({ image, name, ephemeral, mount, user, bootstrapPackages })
         });
       }
 
@@ -460,7 +617,6 @@ document.addEventListener('DOMContentLoaded', () => {
       showToast(`Sandbox '${name}' created and started successfully!`, 'success');
       launchNameInput.value = '';
       mountDirInput.value = '';
-      launchUserInput.value = '';
       fetchContainers();
 
       // Determine proper shell command to connect based on baseline/clone details
@@ -579,6 +735,276 @@ document.addEventListener('DOMContentLoaded', () => {
   btnRefresh.addEventListener('click', () => {
     showToast('Refreshing container list...', 'info');
     fetchContainers();
+  });
+
+  // Fetch available images
+  async function fetchImages() {
+    const remote = imageRemoteSelect.value;
+    const query = imageSearchQuery.value.trim();
+
+    imagesGrid.innerHTML = '<div class="card skeleton"></div><div class="card skeleton"></div><div class="card skeleton"></div>';
+    
+    try {
+      let url = `/api/images?remote=${encodeURIComponent(remote)}&query=${encodeURIComponent(query)}`;
+      const response = await fetch(url);
+      if (!response.ok) {
+        throw new Error(await response.text());
+      }
+      const data = await response.json();
+      renderImages(data, remote);
+    } catch (err) {
+      imagesGrid.innerHTML = `<div class="card" style="grid-column: 1/-1; text-align: center; border-color: var(--danger);"><p style="color: var(--danger);">Failed to load images: ${err.message}</p></div>`;
+      showToast('Error loading images', 'error');
+    }
+  }
+
+  // Render images in grid
+  function renderImages(images, remote) {
+    imagesGrid.innerHTML = '';
+    
+    if (!images || images.length === 0) {
+      imagesGrid.innerHTML = '<div class="card" style="grid-column: 1/-1; text-align: center; padding: 2rem;"><p style="color: var(--text-secondary);">No images found matching search criteria.</p></div>';
+      return;
+    }
+
+    images.forEach(img => {
+      // Find suitable alias
+      let aliasRef = '';
+      if (img.aliases && img.aliases.length > 0) {
+        // Find the shortest name (which is usually the cleanest alias)
+        const sortedAliases = img.aliases.map(a => a.name).sort((a, b) => a.length - b.length);
+        aliasRef = sortedAliases[0];
+      }
+
+      // Prepend remote prefix if it is a remote repository query
+      if (remote && aliasRef) {
+        aliasRef = remote + aliasRef;
+      }
+
+      // If no alias, use fingerprint (prepended with remote if applicable)
+      const fingerprint = img.fingerprint || '';
+      const displayRef = aliasRef || (remote ? remote + fingerprint : fingerprint);
+
+      const description = img.properties?.description || img.filename || 'No description';
+      const osName = img.properties?.os || 'Unknown OS';
+      const releaseName = img.properties?.release || 'latest';
+      const arch = img.architecture || img.properties?.architecture || '';
+      const type = img.type || 'container';
+
+      // Format size in MB
+      let sizeText = 'N/A';
+      if (img.size) {
+        sizeText = `${Math.round(img.size / (1024 * 1024))} MB`;
+      }
+
+      const card = document.createElement('div');
+      card.className = 'card stopped'; // stopped styling fits baseline images
+      
+      card.innerHTML = `
+        <div class="card-header">
+          <div class="card-title-area">
+            <span class="card-name">${osName}</span>
+            <div class="card-badges">
+              <span class="status-badge running">${releaseName}</span>
+              ${type ? `<span class="ephemeral-badge">${type}</span>` : ''}
+              ${arch ? `<span class="badge-arch" style="background: rgba(139, 92, 246, 0.1); border: 1px solid rgba(139, 92, 246, 0.2); color: rgb(167, 139, 250); font-size: 0.7rem; font-weight: 600; padding: 0.1rem 0.4rem; border-radius: 4px;">${arch}</span>` : ''}
+            </div>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="info-row">
+            <span class="info-label">Description</span>
+            <span class="info-value" style="font-size: 0.8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px;" title="${description}">${description}</span>
+          </div>
+          <div class="info-row">
+            <span class="info-label">Alias / Ref</span>
+            <span class="info-value" style="font-family: 'Fira Code', monospace; font-size: 0.725rem; max-width: 220px; overflow: hidden; text-overflow: ellipsis;" title="${displayRef}">${displayRef}</span>
+          </div>
+          <div class="info-row">
+            <span class="info-label">Size</span>
+            <span class="info-value">${sizeText}</span>
+          </div>
+          <div class="info-row">
+            <span class="info-label">Fingerprint</span>
+            <span class="info-value" style="font-family: 'Fira Code', monospace; font-size: 0.65rem; max-width: 220px; overflow: hidden; text-overflow: ellipsis;" title="${fingerprint}">${fingerprint.substring(0, 12)}...</span>
+          </div>
+        </div>
+        <div class="card-actions" style="margin-top: 1rem;">
+          <button class="btn btn-primary btn-sm btn-launch-image" data-ref="${displayRef}">
+            <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round" class="icon-left"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+            Use Image to Launch
+          </button>
+        </div>
+      `;
+
+      // Add click handler to use this image to launch
+      card.querySelector('.btn-launch-image').addEventListener('click', (e) => {
+        const btn = e.currentTarget;
+        const ref = btn.getAttribute('data-ref');
+
+        // Switch form to "Create Baseline"
+        tabCreate.click();
+
+        // Populate baseline image input
+        let hasOption = false;
+        for (let i = 0; i < baselineImage.options.length; i++) {
+          if (baselineImage.options[i].value === ref) {
+            hasOption = true;
+            break;
+          }
+        }
+
+        if (hasOption) {
+          baselineImage.value = ref;
+          customBaselineImage.classList.add('hidden');
+          customBaselineImage.value = '';
+        } else {
+          baselineImage.value = 'custom';
+          customBaselineImage.classList.remove('hidden');
+          customBaselineImage.value = ref;
+        }
+
+        // Show feedback toast
+        showToast(`Selected image ${ref}. Ready to launch!`, 'success');
+
+        // Scroll form card into view
+        const formCard = document.querySelector('.control-card');
+        formCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+        // Add visual blink effect to highlight selected baseline-image field
+        const targetEl = hasOption ? baselineImage : customBaselineImage;
+        targetEl.style.borderColor = 'var(--accent-primary)';
+        targetEl.style.boxShadow = '0 0 10px rgba(99, 102, 241, 0.4)';
+        setTimeout(() => {
+          targetEl.style.borderColor = '';
+          targetEl.style.boxShadow = '';
+        }, 1500);
+      });
+
+      imagesGrid.appendChild(card);
+    });
+  }
+
+  // Terminal Drawer Utility Functions
+  let terminalContainerName = '';
+  let terminalUser = 'root';
+  let terminalCurrentDir = '';
+
+  function openTerminal(containerName, user) {
+    terminalContainerName = containerName;
+    terminalUser = user || 'root';
+    terminalCurrentDir = '';
+    
+    terminalTitle.textContent = `Terminal: ${containerName}`;
+    terminalScreen.innerHTML = `<div style="color: var(--text-dim);">[Session started for ${terminalUser}@${containerName}]</div>`;
+    terminalPrompt.textContent = `${terminalUser}@${containerName}:~$`;
+    terminalInput.value = '';
+    
+    terminalDrawer.classList.add('open');
+    terminalInput.focus();
+
+    // Query initial pwd
+    runTerminalCommand('pwd', true);
+  }
+
+  function closeTerminal() {
+    terminalDrawer.classList.remove('open');
+  }
+
+  btnCloseTerminal.addEventListener('click', closeTerminal);
+  terminalOverlay.addEventListener('click', closeTerminal);
+
+  async function runTerminalCommand(cmd, isInit = false) {
+    let fullCmd = cmd;
+    
+    if (!isInit && terminalCurrentDir) {
+      fullCmd = `cd ${terminalCurrentDir} && ${cmd}`;
+    }
+    
+    fullCmd += ` && echo "__PWD_SEPARATOR__" && pwd`;
+
+    if (!isInit) {
+      const cmdLine = document.createElement('div');
+      cmdLine.style.color = 'white';
+      cmdLine.style.fontWeight = 'bold';
+      cmdLine.textContent = `${terminalUser}@${terminalContainerName}:${getShortDir(terminalCurrentDir)}$ ${cmd}`;
+      terminalScreen.appendChild(cmdLine);
+      terminalScreen.scrollTop = terminalScreen.scrollHeight;
+    }
+
+    try {
+      const response = await fetch('/api/containers/exec', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: terminalContainerName,
+          command: fullCmd,
+          user: terminalUser
+        })
+      });
+      
+      const rawText = await response.text();
+      
+      let output = rawText;
+      let newDir = terminalCurrentDir;
+      
+      if (rawText.includes('__PWD_SEPARATOR__')) {
+        const parts = rawText.split('__PWD_SEPARATOR__');
+        output = parts[0].trim();
+        newDir = parts[1].trim();
+      }
+
+      if (!isInit && output) {
+        const outputLine = document.createElement('pre');
+        outputLine.style.margin = '0.5rem 0';
+        outputLine.style.whiteSpace = 'pre-wrap';
+        outputLine.style.wordBreak = 'break-all';
+        outputLine.textContent = output;
+        terminalScreen.appendChild(outputLine);
+      }
+
+      if (newDir) {
+        terminalCurrentDir = newDir;
+        terminalPrompt.textContent = `${terminalUser}@${terminalContainerName}:${getShortDir(terminalCurrentDir)}$`;
+      }
+      
+    } catch (err) {
+      if (!isInit) {
+        const errorLine = document.createElement('div');
+        errorLine.style.color = 'var(--danger)';
+        errorLine.textContent = `Error: ${err.message}`;
+        terminalScreen.appendChild(errorLine);
+      }
+    }
+    
+    terminalScreen.scrollTop = terminalScreen.scrollHeight;
+  }
+
+  function getShortDir(path) {
+    if (!path) return '~';
+    const homePrefix = `/home/${terminalUser}`;
+    if (path === homePrefix) return '~';
+    if (path.startsWith(homePrefix + '/')) {
+      return '~' + path.substring(homePrefix.length);
+    }
+    if (path === '/root' && terminalUser === 'root') return '~';
+    return path;
+  }
+
+  terminalInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      const cmd = terminalInput.value.trim();
+      if (cmd) {
+        if (cmd === 'clear') {
+          terminalScreen.innerHTML = '';
+        } else if (cmd === 'exit') {
+          closeTerminal();
+        } else {
+          runTerminalCommand(cmd);
+        }
+        terminalInput.value = '';
+      }
+    }
   });
 
   // Initial loads

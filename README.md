@@ -10,7 +10,7 @@ A lightweight, high-performance Go-based web control panel to manage, clone, and
 - **Baseline OS Provisioning**: Easily spin up clean, baseline instances of **Ubuntu 24.04** or **Alpine Linux** directly from public LXD registries.
 - **Automated Directory Mounting**: Automatically configures host directory mounts inside containers, handles directory initialization, and sets folder ownership (`chown`) for non-root users.
 - **Server-Side Directory Picker**: An interactive browser-safe file picker modal to browse and select host directories for mounting.
-- **Custom Non-Root User Provisioning**: Provision custom usernames (defaults to `coder`) automatically equipped with passwordless `sudo` privileges.
+- **Common Non-Root User Provisioning**: Provision default usernames (defaults to `ubuntu` for Ubuntu images and `alpine` for Alpine images) automatically equipped with passwordless `sudo` privileges.
 - **Dynamic Shell Connections**: Reads metadata (`user.username`) off the container configuration to output the correct terminal connection command (`su - <user>` vs `sh` vs `bash`).
 - **One-Click Clone on Tiles**: Each container card has a Clone button that duplicates the container with an auto-incrementing name (`devbox-1`, `devbox-2`, etc.).
 - **Live Auto-Refresh**: The container list refreshes every 10 seconds in the background — only re-renders when something actually changes (no flickering). Pauses when the tab is hidden.
@@ -83,8 +83,8 @@ The dashboard communicates with the host machine through a simple JSON API:
 - `POST /api/containers/start`: Start a container (`{"name": "container-name"}`).
 - `POST /api/containers/stop`: Stop a container (`{"name": "container-name"}`).
 - `POST /api/containers/delete`: Force-delete a container (`{"name": "container-name"}`).
-- `POST /api/containers/clone`: Clone a container (`{"source": "...", "name": "...", "ephemeral": true, "mount": "...", "user": "..."}`).
-- `POST /api/containers/create`: Spin up a baseline image (`{"image": "ubuntu|alpine", "name": "...", "ephemeral": true, "mount": "...", "user": "..."}`).
+- `POST /api/containers/clone`: Clone a container (`{"source": "...", "name": "...", "ephemeral": true, "mount": "..."}`).
+- `POST /api/containers/create`: Spin up a baseline image (`{"image": "ubuntu|alpine", "name": "...", "ephemeral": true, "mount": "..."}`).
 - `GET  /api/browse?path=<absolute-path>`: Traverse subdirectories on the host (returns breadcrumbs, current, parent, and subfolders).
 - `GET  /api/host-projects`: Fallback project helper.
 

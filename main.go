@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"flag"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -25,19 +27,21 @@ type ContainerActionReq struct {
 }
 
 type CloneReq struct {
-	Source    string `json:"source"`
-	Name      string `json:"name"`
-	Ephemeral bool   `json:"ephemeral"`
-	Mount     string `json:"mount"`
-	User      string `json:"user"`
+	Source            string   `json:"source"`
+	Name              string   `json:"name"`
+	Ephemeral         bool     `json:"ephemeral"`
+	Mount             string   `json:"mount"`
+	User              string   `json:"user"`
+	BootstrapPackages []string `json:"bootstrapPackages"`
 }
 
 type CreateReq struct {
-	Image     string `json:"image"`
-	Name      string `json:"name"`
-	Ephemeral bool   `json:"ephemeral"`
-	Mount     string `json:"mount"`
-	User      string `json:"user"`
+	Image             string   `json:"image"`
+	Name              string   `json:"name"`
+	Ephemeral         bool     `json:"ephemeral"`
+	Mount             string   `json:"mount"`
+	User              string   `json:"user"`
+	BootstrapPackages []string `json:"bootstrapPackages"`
 }
 
 type BrowseResponse struct {
@@ -126,8 +130,11 @@ func main() {
 	http.HandleFunc("/api/containers/delete", handleDeleteContainer)
 	http.HandleFunc("/api/containers/clone", handleCloneContainer)
 	http.HandleFunc("/api/containers/create", handleCreateContainer)
+	http.HandleFunc("/api/containers/purge", handlePurgeContainers)
+	http.HandleFunc("/api/containers/exec", handleExecContainer)
 	http.HandleFunc("/api/host-projects", handleListProjects)
 	http.HandleFunc("/api/browse", handleBrowseDirectories)
+	http.HandleFunc("/api/images", handleListImages)
 
 	// Set up embedded file server for static files
 	subFS, err := fs.Sub(staticEmbed, "static")
@@ -205,6 +212,43 @@ func handleListContainers(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Failed to list containers: %v\nOutput: %s", err, string(output)), http.StatusInternalServerError)
 		return
+	}
+
+	var containers []map[string]interface{}
+	if err := json.Unmarshal(output, &containers); err == nil {
+		platform := "lxd"
+		if _, err := os.Stat("/var/snap/lxd/common/lxd"); err == nil {
+			platform = "snap-lxd"
+		} else if _, err := os.Stat("/var/lib/incus"); err == nil {
+			platform = "incus"
+		}
+
+		for _, c := range containers {
+			name, _ := c["name"].(string)
+			pool := "default"
+			if devices, ok := c["expanded_devices"].(map[string]interface{}); ok {
+				if root, ok := devices["root"].(map[string]interface{}); ok {
+					if p, ok := root["pool"].(string); ok {
+						pool = p
+					}
+				}
+			}
+
+			var hostPath string
+			switch platform {
+			case "snap-lxd":
+				hostPath = fmt.Sprintf("/var/snap/lxd/common/mntns/var/snap/lxd/common/lxd/storage-pools/%s/containers/%s/rootfs", pool, name)
+			case "incus":
+				hostPath = fmt.Sprintf("/var/lib/incus/storage-pools/%s/containers/%s/rootfs", pool, name)
+			default: // standard lxd
+				hostPath = fmt.Sprintf("/var/lib/lxd/storage-pools/%s/containers/%s/rootfs", pool, name)
+			}
+			c["host_rootfs_path"] = hostPath
+		}
+
+		if newOutput, err := json.Marshal(containers); err == nil {
+			output = newOutput
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -373,9 +417,18 @@ func handleCloneContainer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user := req.User
+	// Try to get username from source container metadata
+	user := ""
+	if userBytes, err := runLXC("config", "get", req.Source, "user.username"); err == nil {
+		user = string(bytes.TrimSpace(userBytes))
+	}
 	if user == "" {
-		user = "coder" // default
+		isAlpine := req.Source == "jumpbox" || (len(req.Source) >= 6 && req.Source[:6] == "alpine")
+		if isAlpine {
+			user = "alpine"
+		} else {
+			user = "ubuntu"
+		}
 	}
 
 	args := []string{"copy", req.Source, req.Name}
@@ -391,6 +444,9 @@ func handleCloneContainer(w http.ResponseWriter, r *http.Request) {
 
 	// Set custom user metadata so the UI remembers the connection username
 	runLXC("config", "set", req.Name, "user.username", user)
+	if len(req.BootstrapPackages) > 0 {
+		runLXC("config", "set", req.Name, "user.bootstrap", strings.Join(req.BootstrapPackages, ","))
+	}
 
 	// Start the container
 	output, err = runLXC("start", req.Name)
@@ -418,6 +474,12 @@ func handleCloneContainer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Bootstrap packages if specified
+	isAlpine := req.Source == "jumpbox" || (len(req.Source) >= 6 && req.Source[:6] == "alpine")
+	if err := bootstrapContainer(req.Name, req.BootstrapPackages, isAlpine); err != nil {
+		log.Printf("Warning: failed to bootstrap packages for container %s: %v", req.Name, err)
+	}
+
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(map[string]string{"status": "success", "message": fmt.Sprintf("Container %s cloned and started", req.Name)})
 }
@@ -434,9 +496,9 @@ func handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user := req.User
-	if user == "" {
-		user = "coder" // default
+	user := "ubuntu"
+	if req.Image == "alpine" {
+		user = "alpine"
 	}
 
 	imageRef := ""
@@ -446,8 +508,18 @@ func handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 	case "alpine":
 		imageRef = "images:alpine/edge"
 	default:
-		http.Error(w, "Unsupported image type. Use 'ubuntu' or 'alpine'.", http.StatusBadRequest)
-		return
+		// Accept arbitrary image references directly (e.g. images:debian/12)
+		imageRef = req.Image
+		lowerRef := strings.ToLower(req.Image)
+		if strings.Contains(lowerRef, "alpine") {
+			user = "alpine"
+		} else if strings.Contains(lowerRef, "debian") {
+			user = "debian"
+		} else if strings.Contains(lowerRef, "ubuntu") {
+			user = "ubuntu"
+		} else {
+			user = "ubuntu" // fallback
+		}
 	}
 
 	args := []string{"init", imageRef, req.Name}
@@ -463,6 +535,9 @@ func handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 
 	// Set custom user metadata so the UI remembers the connection username
 	runLXC("config", "set", req.Name, "user.username", user)
+	if len(req.BootstrapPackages) > 0 {
+		runLXC("config", "set", req.Name, "user.bootstrap", strings.Join(req.BootstrapPackages, ","))
+	}
 
 	// Start the container
 	output, err = runLXC("start", req.Name)
@@ -475,7 +550,7 @@ func handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 	time.Sleep(1 * time.Second)
 
 	// Provision passwordless sudo user
-	isAlpine := req.Image == "alpine"
+	isAlpine := req.Image == "alpine" || strings.Contains(strings.ToLower(req.Image), "alpine")
 	if user != "root" {
 		if err := provisionUser(req.Name, user, isAlpine); err != nil {
 			http.Error(w, fmt.Sprintf("Failed to provision user %s: %v", user, err), http.StatusInternalServerError)
@@ -489,6 +564,11 @@ func handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, fmt.Sprintf("Failed to setup mount: %v", err), http.StatusInternalServerError)
 			return
 		}
+	}
+
+	// Bootstrap packages if specified
+	if err := bootstrapContainer(req.Name, req.BootstrapPackages, isAlpine); err != nil {
+		log.Printf("Warning: failed to bootstrap packages for container %s: %v", req.Name, err)
 	}
 
 	w.WriteHeader(http.StatusOK)
@@ -572,4 +652,203 @@ func handleBrowseDirectories(w http.ResponseWriter, r *http.Request) {
 		ParentPath:  parentPath,
 		Directories: dirs,
 	})
+}
+
+func handleListImages(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	remote := r.URL.Query().Get("remote")
+	query := r.URL.Query().Get("query")
+
+	args := []string{"image", "list"}
+	if remote != "" {
+		if query != "" {
+			args = append(args, remote, query)
+		} else {
+			args = append(args, remote)
+		}
+	} else if query != "" {
+		args = append(args, query)
+	}
+	args = append(args, "--format", "json")
+
+	output, err := runLXC(args...)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to list images: %v\nOutput: %s", err, string(output)), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(output)
+}
+
+func handlePurgeContainers(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// Get list of containers
+	output, err := runLXC("list", "--format", "json")
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Failed to list containers for purging: %v\nOutput: %s", err, string(output)), http.StatusInternalServerError)
+		return
+	}
+
+	var containers []struct {
+		Name      string `json:"name"`
+		Ephemeral bool   `json:"ephemeral"`
+	}
+
+	if err := json.Unmarshal(output, &containers); err != nil {
+		http.Error(w, fmt.Sprintf("Failed to parse container list: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	purgedCount := 0
+	for _, c := range containers {
+		if c.Ephemeral {
+			log.Printf("Purging ephemeral container: %s", c.Name)
+			// Force stop and delete
+			runLXC("stop", c.Name, "--force")
+			runLXC("delete", c.Name, "--force")
+			purgedCount++
+		}
+	}
+
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":  "success",
+		"message": fmt.Sprintf("Purged %d ephemeral container(s)", purgedCount),
+	})
+}
+
+func handleExecContainer(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		Name    string `json:"name"`
+		Command string `json:"command"`
+		User    string `json:"user"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" || req.Command == "" {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	user := req.User
+	if user == "" {
+		user = "root"
+	}
+
+	var args []string
+	if user == "root" {
+		args = []string{"exec", req.Name, "--", "sh", "-c", req.Command}
+	} else {
+		args = []string{"exec", req.Name, "--", "su", "-", user, "-c", req.Command}
+	}
+
+	output, err := runLXC(args...)
+	// Ignore err here since commands returning non-zero exit codes (like failing tests or invalid syntax)
+	// will return error from exec.Cmd.Run but still populate stdout/stderr which we want the user to see.
+	_ = err
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Write(output)
+}
+
+func bootstrapContainer(containerName string, packages []string, isAlpine bool) error {
+	if len(packages) == 0 {
+		return nil
+	}
+
+	log.Printf("Bootstrapping packages %v in container '%s'...", packages, containerName)
+
+	var installCmd []string
+	if isAlpine {
+		installCmd = []string{"exec", containerName, "--", "apk", "add", "--no-cache"}
+		for _, pkg := range packages {
+			switch pkg {
+			case "git":
+				installCmd = append(installCmd, "git")
+			case "python":
+				installCmd = append(installCmd, "python3", "py3-pip")
+			case "node":
+				installCmd = append(installCmd, "nodejs", "npm")
+			case "go":
+				installCmd = append(installCmd, "go")
+			case "curl":
+				installCmd = append(installCmd, "curl")
+			case "docker":
+				installCmd = append(installCmd, "docker")
+			case "build-tools":
+				installCmd = append(installCmd, "build-base")
+			}
+		}
+	} else {
+		// Ubuntu/Debian
+		runLXC("exec", containerName, "--", "apt-get", "update")
+		installCmd = []string{"exec", containerName, "--", "apt-get", "install", "-y"}
+		for _, pkg := range packages {
+			switch pkg {
+			case "git":
+				installCmd = append(installCmd, "git")
+			case "python":
+				installCmd = append(installCmd, "python3", "python3-pip", "python3-venv")
+			case "node":
+				installCmd = append(installCmd, "nodejs", "npm")
+			case "go":
+				installCmd = append(installCmd, "golang")
+			case "curl":
+				installCmd = append(installCmd, "curl")
+			case "docker":
+				installCmd = append(installCmd, "docker.io")
+			case "build-tools":
+				installCmd = append(installCmd, "build-essential")
+			}
+		}
+	}
+
+	if len(installCmd) <= 5 {
+		return nil
+	}
+
+	output, err := runLXC(installCmd...)
+	if err != nil {
+		return fmt.Errorf("failed to bootstrap packages: %v, output: %s", err, string(output))
+	}
+
+	// Add user to docker group if docker was installed
+	if contains(packages, "docker") {
+		var user string
+		userBytes, err := runLXC("config", "get", containerName, "user.username")
+		if err == nil {
+			user = strings.TrimSpace(string(userBytes))
+		}
+		if user != "" && user != "root" {
+			if isAlpine {
+				runLXC("exec", containerName, "--", "addgroup", user, "docker")
+			} else {
+				runLXC("exec", containerName, "--", "usermod", "-aG", "docker", user)
+			}
+		}
+	}
+
+	return nil
+}
+
+func contains(slice []string, val string) bool {
+	for _, item := range slice {
+		if item == val {
+			return true
+		}
+	}
+	return false
 }
