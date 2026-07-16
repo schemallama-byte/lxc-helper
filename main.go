@@ -61,7 +61,7 @@ func main() {
 	http.HandleFunc("/api/host-projects", handleListProjects)
 	http.HandleFunc("/api/browse", handleBrowseDirectories)
 
-	port := "8090"
+	port := "58090"
 	log.Printf("LXC Helper UI running on http://localhost:%s\n", port)
 	if err := http.ListenAndServe(":"+port, nil); err != nil {
 		log.Fatalf("Server failed to start: %v", err)
@@ -231,8 +231,8 @@ func setupMount(name string, mountDir string, user string) error {
 		}
 	}
 
-	// Add the device
-	output, err = runLXC("config", "device", "add", name, "workspace", "disk", "source="+mountDir, "path="+containerPath)
+	// Add the device with shift=true
+	output, err = runLXC("config", "device", "add", name, "workspace", "disk", "source="+mountDir, "path="+containerPath, "shift=true")
 	if err != nil {
 		return fmt.Errorf("failed to add mount device: %v, output: %s", err, string(output))
 	}
