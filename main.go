@@ -480,6 +480,11 @@ func handleCloneContainer(w http.ResponseWriter, r *http.Request) {
 		log.Printf("Warning: failed to bootstrap packages for container %s: %v", req.Name, err)
 	}
 
+	// Write AI Agents README to workspace
+	if err := writeWorkspaceReadme(req.Name, user); err != nil {
+		log.Printf("Warning: failed to write workspace README for container %s: %v", req.Name, err)
+	}
+
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(map[string]string{"status": "success", "message": fmt.Sprintf("Container %s cloned and started", req.Name)})
 }
@@ -569,6 +574,11 @@ func handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 	// Bootstrap packages if specified
 	if err := bootstrapContainer(req.Name, req.BootstrapPackages, isAlpine); err != nil {
 		log.Printf("Warning: failed to bootstrap packages for container %s: %v", req.Name, err)
+	}
+
+	// Write AI Agents README to workspace
+	if err := writeWorkspaceReadme(req.Name, user); err != nil {
+		log.Printf("Warning: failed to write workspace README for container %s: %v", req.Name, err)
 	}
 
 	w.WriteHeader(http.StatusOK)
@@ -764,9 +774,27 @@ func handleExecContainer(w http.ResponseWriter, r *http.Request) {
 	w.Write(output)
 }
 
+func waitForNetwork(containerName string) error {
+	log.Printf("Waiting for network to be ready in container '%s'...", containerName)
+	for i := 0; i < 15; i++ {
+		_, err := runLXC("exec", containerName, "--", "sh", "-c", "ping -c 1 -W 1 8.8.8.8 || ping -c 1 -W 1 1.1.1.1 || wget -q --spider --no-check-certificate https://github.com || curl -s -k -I https://github.com")
+		if err == nil {
+			log.Printf("Network is ready inside container '%s'.", containerName)
+			return nil
+		}
+		time.Sleep(1 * time.Second)
+	}
+	return fmt.Errorf("timeout waiting for network inside container")
+}
+
 func bootstrapContainer(containerName string, packages []string, isAlpine bool) error {
 	if len(packages) == 0 {
 		return nil
+	}
+
+	// Wait for container network to be fully online before attempting package installation
+	if err := waitForNetwork(containerName); err != nil {
+		log.Printf("Warning: network check failed for container %s: %v. Bootstrapping might fail.", containerName, err)
 	}
 
 	log.Printf("Bootstrapping packages %v in container '%s'...", packages, containerName)
@@ -816,13 +844,11 @@ func bootstrapContainer(containerName string, packages []string, isAlpine bool) 
 		}
 	}
 
-	if len(installCmd) <= 5 {
-		return nil
-	}
-
-	output, err := runLXC(installCmd...)
-	if err != nil {
-		return fmt.Errorf("failed to bootstrap packages: %v, output: %s", err, string(output))
+	if len(installCmd) > 5 {
+		output, err := runLXC(installCmd...)
+		if err != nil {
+			return fmt.Errorf("failed to bootstrap packages: %v, output: %s", err, string(output))
+		}
 	}
 
 	// Add user to docker group if docker was installed
@@ -851,4 +877,90 @@ func contains(slice []string, val string) bool {
 		}
 	}
 	return false
+}
+
+func writeWorkspaceReadme(containerName string, user string) error {
+	// Create workspace dir inside container (if it doesn't exist)
+	containerPath := "/home/" + user + "/workspace"
+	if user == "root" {
+		containerPath = "/root/workspace"
+	}
+
+	_, _ = runLXC("exec", containerName, "--", "mkdir", "-p", containerPath)
+	if user != "root" {
+		_, _ = runLXC("exec", containerName, "--", "chown", "-R", user+":"+user, containerPath)
+	}
+
+	readmeContainerPath := containerPath + "/README-AI-Agents.md"
+
+	// Check if it already exists
+	checkCmd := fmt.Sprintf("[ -f %s ]", readmeContainerPath)
+	_, err := runLXC("exec", containerName, "--", "sh", "-c", checkCmd)
+	if err == nil {
+		// File already exists, don't overwrite it
+		return nil
+	}
+
+	// Create temp file on host
+	tmpFile, err := os.CreateTemp("", "readme-*.md")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmpFile.Name())
+	defer tmpFile.Close()
+
+	// README content
+	content := `# AI Coding Agents
+
+Welcome to your LXC Developer Sandbox! 
+
+Here are the installation commands for the coding agents you can run inside this container:
+
+## 1. Hermes Agent
+An autonomous agent designed by Nous Research.
+` + "```bash" + `
+curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
+` + "```" + `
+
+## 2. OMP Agent
+An open-source multi-processing agent environment.
+` + "```bash" + `
+curl -fsSL https://omp.sh/install | sh
+` + "```" + `
+
+## 3. OpenCode Agent
+An AI coding assistant for developers.
+` + "```bash" + `
+curl -fsSL https://opencode.ai/install | bash
+` + "```" + `
+
+---
+*Note: Make sure your container has internet access before running these installers.*
+`
+	if _, err := tmpFile.WriteString(content); err != nil {
+		return err
+	}
+
+	// Push file to container
+	target := fmt.Sprintf("%s/%s", containerName, readmeContainerPath)
+	output, err := runLXC("file", "push", tmpFile.Name(), target)
+	if err != nil {
+		return fmt.Errorf("failed to push README: %v, output: %s", err, string(output))
+	}
+
+	// Ensure permissions and ownership are correct
+	if user != "root" {
+		runLXC("exec", containerName, "--", "chown", user+":"+user, readmeContainerPath)
+	}
+
+	// Ensure common agent binary paths are added to shell profiles
+	log.Printf("Configuring profile paths in container '%s'...", containerName)
+	pathCmd := `export PATH="$HOME/.local/bin:$HOME/.hermes/bin:$HOME/.omp/bin:$HOME/.opencode/bin:/usr/local/bin:$PATH"`
+	if user != "root" {
+		runLXC("exec", containerName, "--", "sh", "-c", fmt.Sprintf("echo '%s' >> /home/%s/.profile && echo '%s' >> /home/%s/.bashrc", pathCmd, user, pathCmd, user))
+		runLXC("exec", containerName, "--", "chown", user+":"+user, fmt.Sprintf("/home/%s/.profile", user), fmt.Sprintf("/home/%s/.bashrc", user))
+	}
+	runLXC("exec", containerName, "--", "sh", "-c", fmt.Sprintf("echo '%s' >> /root/.profile && echo '%s' >> /root/.bashrc", pathCmd, pathCmd))
+
+	return nil
 }
