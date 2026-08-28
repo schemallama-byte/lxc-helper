@@ -349,6 +349,11 @@ document.addEventListener('DOMContentLoaded', () => {
           shellType = 'bash';
         }
       }
+      let connectCmd = `lxc exec ${container.name} -- ${shellType}`;
+      if (!isRunning) {
+        connectCmd = `lxc start ${container.name} && ${connectCmd}`;
+      }
+
       const card = document.createElement('div');
       card.className = `card ${isRunning ? 'running' : 'stopped'}`;
       
@@ -440,6 +445,21 @@ document.addEventListener('DOMContentLoaded', () => {
             Clone
           </button>
         </div>
+        <div class="tile-connect-script">
+          <div class="connect-script-header">
+            <span class="connect-script-title">
+              <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 4px; vertical-align: -1px; color: var(--accent-secondary);"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+              Connect Script
+            </span>
+            <button class="btn-copy-tile-script" title="Copy connect command">
+              <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+              Copy
+            </button>
+          </div>
+          <div class="connect-script-code" title="Click to copy script">
+            <code>${connectCmd}</code>
+          </div>
+        </div>
       `;
 
       // Copy IP address listener
@@ -450,6 +470,37 @@ document.addEventListener('DOMContentLoaded', () => {
           showToast(`Copied IP: ${ipVal}`, 'success');
         }
       });
+
+      // Copy connect script listener
+      const copyScriptBtn = card.querySelector('.btn-copy-tile-script');
+      const scriptCodeBox = card.querySelector('.connect-script-code');
+
+      function copyScriptToClipboard(cmd, btnEl) {
+        if (!cmd) return;
+        navigator.clipboard.writeText(cmd);
+        showToast(`Copied connect script for ${container.name}!`, 'success');
+        if (btnEl) {
+          const originalHTML = btnEl.innerHTML;
+          btnEl.innerHTML = `<svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg> Copied!`;
+          setTimeout(() => {
+            btnEl.innerHTML = originalHTML;
+          }, 2000);
+        }
+      }
+
+      if (copyScriptBtn) {
+        copyScriptBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          copyScriptToClipboard(connectCmd, copyScriptBtn);
+        });
+      }
+
+      if (scriptCodeBox) {
+        scriptCodeBox.addEventListener('click', (e) => {
+          e.stopPropagation();
+          copyScriptToClipboard(connectCmd, copyScriptBtn);
+        });
+      }
 
       // Copy rootfs path listener
       const pathEl = card.querySelector('.clickable-path');

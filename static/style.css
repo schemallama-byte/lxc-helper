@@ -312,6 +312,78 @@ header {
   margin-top: auto;
 }
 
+/* Container Tile Connect Script */
+.tile-connect-script {
+  margin-top: 1rem;
+  padding-top: 0.85rem;
+  border-top: 1px dashed var(--border-light);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.connect-script-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.connect-script-title {
+  font-size: 0.725rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  display: flex;
+  align-items: center;
+}
+
+.btn-copy-tile-script {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-light);
+  color: var(--text-secondary);
+  font-size: 0.7rem;
+  font-weight: 500;
+  padding: 0.15rem 0.45rem;
+  border-radius: 4px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  transition: var(--transition-smooth);
+}
+
+.btn-copy-tile-script:hover {
+  background: rgba(99, 102, 241, 0.15);
+  border-color: rgba(99, 102, 241, 0.3);
+  color: var(--accent-secondary);
+}
+
+.connect-script-code {
+  background: #06090e;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 6px;
+  padding: 0.45rem 0.65rem;
+  font-family: 'Fira Code', monospace;
+  font-size: 0.775rem;
+  color: #a5b4fc;
+  overflow-x: auto;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: var(--transition-smooth);
+}
+
+.connect-script-code:hover {
+  border-color: rgba(99, 102, 241, 0.3);
+  background: #080d15;
+}
+
+.connect-script-code code {
+  color: inherit;
+  font-family: inherit;
+}
+
+
 /* Control Cards (Forms) */
 .control-card {
   border-color: rgba(99, 102, 241, 0.2);
